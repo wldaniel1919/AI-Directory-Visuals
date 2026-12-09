@@ -1,0 +1,49 @@
+---
+title: "Colorado and Massachusetts schools: maps"
+format:
+  html:
+    embed-resources: false
+    code-fold: true
+    fig-width: 10
+    fig-height: 5
+execute:
+  warning: false
+  message: false
+---
+
+All map code lives in `scripts/geo_visuals.R`. This document runs that
+script, then shows the objects it creates. Chunks assume the working
+directory is the project folder (true both when rendering and in Positron).
+
+```{r}
+#| label: build-maps
+#| output: false
+# Runs the full map script: loads data, pulls district boundaries,
+# builds `combined`, `choro` and `interactive_map`, and writes the PNG/HTML files.
+source("scripts/geo_visuals.R")
+```
+
+## Schools and district boundaries
+
+```{r}
+#| label: fig-schools
+#| fig-cap: "Public schools (points) over school district boundaries, 2023."
+combined
+```
+
+## Schools per district
+
+```{r}
+#| label: fig-choropleth
+#| fig-cap: "Number of school points inside each district polygon (shared square-root scale)."
+choro
+```
+
+## Interactive map
+
+Clusters split apart as you zoom in. Click a school for its name and IDs.
+
+```{r}
+#| label: interactive-map
+interactive_map
+```

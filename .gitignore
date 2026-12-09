@@ -1,0 +1,12 @@
+# Generated outputs (rebuild with scripts/geo_visuals.R and quarto render maps.qmd)
+output/
+maps.html
+maps_files/
+*_files/
+
+# R / OS clutter
+.Rhistory
+.RData
+.Rproj.user/
+.DS_Store
+.quarto/
