@@ -1,0 +1,478 @@
+---
+title: "School Discipline, Safety & Support"
+subtitle: "Colorado vs. Massachusetts · Civil Rights Data Collection 2023–24"
+date: today
+format:
+  html:
+    theme: [cosmo, report.scss]
+    toc: true
+    toc-location: left
+    toc-depth: 2
+    embed-resources: false
+    code-fold: true
+    code-summary: "Show code"
+    fig-width: 9
+    page-layout: full
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)
+library(arrow)
+library(leaflet)
+library(plotly)
+library(reactable)
+library(htmlwidgets)
+library(htmltools)
+
+# Builds `crdc` (raw joined CRDC), `s` (school-level measures) and tables t1–t5.
+invisible(capture.output(source("CO_MASS_DESCRIPTIVES.R")))
+
+# Palette: categorical slots 1–2 (validated pair), one-hue blue ramp for the map.
+col_state <- c(CO = "#257de0", MA = "#f47230")
+state_lab <- c(CO = "Colorado", MA = "Massachusetts")
+seq_blue  <- c("#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e")
+ink <- "#191919"; ink2 <- "#666666"; grid <- "#e6e6e6"
+
+fmt  <- function(x, d = 1) formatC(x, format = "f", digits = d, big.mark = ",")
+fmt0 <- function(x) formatC(x, format = "d", big.mark = ",")
+pick <- function(tab, st, col) tab[[col]][tab$state == st]
+
+# Shared plotly look: recessive grid, no mode bar clutter, unified hover.
+style_plot <- function(p, xtitle = "", ytitle = "") {
+  p %>%
+    layout(
+      font = list(family = "Inter, system-ui, sans-serif", size = 13, color = ink),
+      paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)",
+      xaxis = list(title = xtitle, gridcolor = grid, zeroline = FALSE, tickfont = list(color = ink2)),
+      yaxis = list(title = ytitle, gridcolor = grid, zeroline = FALSE, tickfont = list(color = ink2)),
+      legend = list(orientation = "h", x = 0, y = 1.08, font = list(size = 13)),
+      hoverlabel = list(bgcolor = "white", bordercolor = "#cccccc", font = list(color = ink)),
+      margin = list(l = 10, r = 30, t = 40, b = 40),
+      bargap = 0.3, bargroupgap = 0.08
+    ) %>%
+    config(displayModeBar = FALSE, responsive = TRUE)
+}
+
+# Set the widget's own height so captions sit below the chart.
+sized <- function(p, h) { p$height <- h; p }
+
+# Grouped horizontal bar: one row per measure, one bar per state.
+state_bars <- function(df, value, label, suffix = "", digits = 2) {
+  df <- df %>% mutate(val = .data[[value]], label = fct_rev(factor(label, levels = unique(label))))
+  p <- plot_ly()
+  for (st in c("MA", "CO")) {               # MA first so CO sits on top of each pair
+    d <- filter(df, state == st)
+    p <- add_bars(p, data = d, x = ~val, y = ~label, orientation = "h",
+                  name = state_lab[[st]], marker = list(color = col_state[[st]]),
+                  text = ~paste0(fmt(val, digits), suffix), textposition = "outside",
+                  textfont = list(color = ink2, size = 12), cliponaxis = FALSE,
+                  hovertemplate = paste0("<b>", state_lab[[st]], "</b><br>%{y}: %{x:.", digits, "f}", suffix, "<extra></extra>"))
+  }
+  p %>% layout(barmode = "group", legend = list(traceorder = "reversed"))
+}
+```
+
+::: {.callout-note appearance="minimal"}
+**Data.** U.S. Department of Education, Office for Civil Rights, *Civil Rights Data Collection* (CRDC) 2023–24, school-level public-use files, joined to NCES school locations. Each school is one observation. CRDC reserve codes (negative values) are treated as missing; skip-logic zeros (e.g., student counts left blank when a school reports zero incidents) are recoded to 0. Rates are per 100 enrolled students, computed only over schools that report both the count and enrollment.
+:::
+
+## At a glance
+
+```{r}
+#| label: tiles
+#| echo: false
+tile <- function(label, co, ma, note = NULL) {
+  div(class = "tile",
+      div(class = "tile-label", label),
+      div(class = "tile-row",
+          div(class = "tile-val", span(class = "dot co"), span(co), span(class = "tile-st", "CO")),
+          div(class = "tile-val", span(class = "dot ma"), span(ma), span(class = "tile-st", "MA"))),
+      if (!is.null(note)) div(class = "tile-note", note))
+}
+r <- function(m, st) t2_totals_rates[[paste0(st, "_per100")]][t2_totals_rates$measure == m]
+div(class = "tiles",
+  tile("Schools", fmt0(pick(t1_characteristics, "CO", "schools")), fmt0(pick(t1_characteristics, "MA", "schools"))),
+  tile("Students enrolled", fmt0(pick(t1_characteristics, "CO", "total_enrollment")),
+       fmt0(pick(t1_characteristics, "MA", "total_enrollment"))),
+  tile("Out-of-school suspension", fmt(r("oos_students", "CO"), 1), fmt(r("oos_students", "MA"), 1),
+       "students suspended per 100 enrolled"),
+  tile("Students per counselor", fmt(pick(t4_staffing, "CO", "students_per_counselor"), 0),
+       fmt(pick(t4_staffing, "MA", "students_per_counselor"), 0), "lower = more support")
+)
+```
+
+Colorado removes students from class more often. Its in-school and out-of-school suspension, expulsion, and law-enforcement referral rates are roughly two to four times Massachusetts'. Massachusetts schools report **more** physical attacks, harassment and bullying allegations, and physical restraints. They also employ far more counselors, nurses, and psychologists per student.
+
+## Map: school-by-school
+
+Use the menu (top right) to switch measures, and the buttons (top left) to jump between states. Circle size reflects enrollment. Click a school for its full profile. Rates are shown only for schools with at least 20 students; smaller schools appear in gray.
+
+```{r}
+#| label: map
+geo <- read_parquet("Directory/Geographic_variables.parquet") %>%
+  select(COMBOKEY = ncessch, lat = latitude, lon = longitude, city = city_location)
+
+ms <- s %>%
+  left_join(select(crdc, COMBOKEY, SCH_NAME, LEA_NAME), by = "COMBOKEY") %>%
+  inner_join(geo, by = "COMBOKEY") %>%
+  filter(!is.na(lat), !is.na(enr)) %>%
+  mutate(
+    small = enr < 20,
+    oos_rate  = if_else(small, NA, 100 * oos_students / enr),
+    iss_rate  = if_else(small, NA, 100 * iss_students / enr),
+    ref_rate  = if_else(small, NA, 100 * referrals / enr),
+    rst_rate  = if_else(small, NA, 100 * phys_restraint / enr),
+    idea_pct  = if_else(small, NA, 100 * enr_idea / enr),
+    type = case_when(charter ~ "Charter", alternative ~ "Alternative", magnet ~ "Magnet",
+                     special_ed ~ "Special education", TRUE ~ "Traditional public"),
+    radius = scales::rescale(sqrt(enr), to = c(2.5, 11)),
+    popup = paste0(
+      "<div class='pop'><div class='pop-name'>", htmlEscape(SCH_NAME), "</div>",
+      "<div class='pop-sub'>", htmlEscape(LEA_NAME), " · ", htmlEscape(str_to_title(city)), ", ", state, "</div>",
+      "<table>",
+      "<tr><td>Type</td><td>", type, "</td></tr>",
+      "<tr><td>Enrollment</td><td>", fmt0(enr), "</td></tr>",
+      "<tr><td>Out-of-school suspensions</td><td>", coalesce(as.character(oos_students), "–"), "</td></tr>",
+      "<tr><td>In-school suspensions</td><td>", coalesce(as.character(iss_students), "–"), "</td></tr>",
+      "<tr><td>Police referrals</td><td>", coalesce(as.character(referrals), "–"), "</td></tr>",
+      "<tr><td>Physically restrained</td><td>", coalesce(as.character(phys_restraint), "–"), "</td></tr>",
+      "<tr><td>Counselors (FTE)</td><td>", coalesce(fmt(fte_counselors, 1), "–"), "</td></tr>",
+      "<tr><td>Police officers (FTE)</td><td>", coalesce(fmt(fte_police, 1), "–"), "</td></tr>",
+      "</table></div>")
+  )
+
+layers <- list(
+  list(var = "oos_rate", name = "Out-of-school suspensions per 100", bins = c(0, 1, 2.5, 5, 10, 20, 40, Inf)),
+  list(var = "iss_rate", name = "In-school suspensions per 100",     bins = c(0, 1, 2.5, 5, 10, 20, 40, Inf)),
+  list(var = "ref_rate", name = "Police referrals per 100",          bins = c(0, 0.01, 0.5, 1, 2, 4, 8, Inf)),
+  list(var = "rst_rate", name = "Physical restraints per 100",       bins = c(0, 0.01, 0.5, 1, 2, 4, 8, Inf)),
+  list(var = "idea_pct", name = "% students with IDEA disabilities", bins = c(0, 5, 10, 15, 20, 25, 35, Inf))
+)
+
+# One circle layer; a radio control (below) recolors it per measure in the browser,
+# so popups are sent once rather than once per measure.
+cols <- map(layers, function(L) {
+  pal <- colorBin(seq_blue, domain = c(0, 1e6), bins = L$bins, na.color = "#bdbdbd", right = FALSE)
+  pal(ms[[L$var]])
+})
+names(cols) <- map_chr(layers, "var")
+ms <- ms %>% mutate(fill0 = cols[[1]]) %>% arrange(desc(radius))   # big circles underneath
+
+legend_html <- map_chr(seq_along(layers), function(i) {
+  L <- layers[[i]]; lo <- head(L$bins, -1); hi <- L$bins[-1]
+  lab <- ifelse(is.infinite(hi), paste0(lo, "+"),
+                ifelse(lo == 0 & hi == 0.01, "0", paste0(lo, "–", hi)))
+  rows <- paste0("<div><i style='background:", c(seq_blue, "#bdbdbd"), "'></i>",
+                 c(lab, "&lt; 20 students / n.a."), "</div>", collapse = "")
+  paste0("<div class='lg' data-i='", i - 1, "'><div class='lg-title'>", L$name, "</div>", rows, "</div>")
+})
+radios <- paste0("<label><input type='radio' name='metric' value='", seq_along(layers) - 1, "'",
+                 c(" checked", rep("", length(layers) - 1)), "> ", map_chr(layers, "name"), "</label>",
+                 collapse = "")
+
+m <- leaflet(ms, width = "100%", height = 640,
+             options = leafletOptions(preferCanvas = TRUE, zoomSnap = 0.5)) %>%
+  addProviderTiles(providers$Esri.WorldGrayCanvas) %>%
+  fitBounds(-109.06, 36.99, -102.04, 41.0) %>%
+  addCircleMarkers(lng = ~lon, lat = ~lat, radius = ~radius, layerId = ~COMBOKEY,
+                   stroke = TRUE, color = "#ffffff", weight = 1, opacity = 0.9,
+                   fillColor = ~fill0, fillOpacity = 0.85,
+                   popup = ~popup, label = ~SCH_NAME,
+                   labelOptions = labelOptions(textsize = "13px")) %>%
+  addControl(html = paste0("<div class='metric-ctl'><div class='lg-title'>Color schools by</div>", radios, "</div>"),
+             position = "topright") %>%
+  addControl(html = paste(legend_html, collapse = ""), position = "bottomright") %>%
+  addEasyButton(easyButton(icon = "<b>CO</b>", title = "Zoom to Colorado",
+    onClick = JS("function(btn, map){ map.fitBounds([[36.99,-109.06],[41.0,-102.04]]); }"))) %>%
+  addEasyButton(easyButton(icon = "<b>MA</b>", title = "Zoom to Massachusetts",
+    onClick = JS("function(btn, map){ map.fitBounds([[41.2,-73.5],[42.9,-69.9]]); }")))
+
+onRender(m, "
+  function(el, x, data) {
+    var map = this, ids = data.ids, cols = data.cols;
+    var idx = {}; ids.forEach(function(id, k){ idx[id] = k; });
+    function show(i) {
+      el.querySelectorAll('.lg').forEach(function(l){ l.style.display = (l.dataset.i == i) ? 'block' : 'none'; });
+      map.eachLayer(function(l){
+        if (l.options && l.options.layerId !== undefined && idx[l.options.layerId] !== undefined)
+          l.setStyle({fillColor: cols[i][idx[l.options.layerId]]});
+      });
+    }
+    var ctl = el.querySelector('.metric-ctl');
+    L.DomEvent.disableClickPropagation(ctl);
+    ctl.addEventListener('change', function(e){ show(+e.target.value); });
+    show(0);
+  }", data = list(ids = ms$COMBOKEY, cols = unname(map(cols, ~ .x[match(ms$COMBOKEY, ms$COMBOKEY)]))))
+```
+
+## Who attends these schools
+
+```{r}
+#| label: fig-composition
+#| fig-cap: "Share of enrolled students, by group."
+comp <- t1_characteristics %>%
+  select(state, pct_students_WH, pct_students_HI, pct_students_BL, pct_students_AS,
+         pct_students_TR, pct_students_AM, pct_students_HP, pct_enr_idea, pct_enr_504, pct_enr_el) %>%
+  pivot_longer(-state, values_to = "pct") %>%
+  mutate(label = recode(name,
+    pct_students_WH = "White", pct_students_HI = "Hispanic", pct_students_BL = "Black",
+    pct_students_AS = "Asian", pct_students_TR = "Two or more races",
+    pct_students_AM = "American Indian / Alaska Native", pct_students_HP = "Native Hawaiian / Pacific Isl.",
+    pct_enr_idea = "Students with disabilities (IDEA)", pct_enr_504 = "Section 504 only",
+    pct_enr_el = "English learners"))
+
+state_bars(comp, "pct", comp$label, suffix = "%", digits = 1) %>%
+  style_plot(xtitle = "% of enrolled students") %>%
+  sized(520) %>%
+  layout(xaxis = list(range = c(0, 62)))
+```
+
+Colorado's students are more Hispanic, while Massachusetts enrolls twice the share of Black students and more Asian students. Massachusetts also identifies a much larger share of students with disabilities under IDEA (18.7% vs. 12.7%).
+
+```{r}
+#| label: fig-schooltypes
+#| fig-cap: "Share of schools, by type and grade levels served (a school can serve several levels)."
+types <- t1_characteristics %>%
+  select(state, pct_charter, pct_magnet, pct_alternative, pct_special_ed_school,
+         pct_justice_facility, pct_serve_elem, pct_serve_middle, pct_serve_high) %>%
+  pivot_longer(-state, values_to = "pct") %>%
+  mutate(label = recode(name, pct_charter = "Charter", pct_magnet = "Magnet",
+    pct_alternative = "Alternative", pct_special_ed_school = "Special-education school",
+    pct_justice_facility = "Justice facility", pct_serve_elem = "Serves elementary grades",
+    pct_serve_middle = "Serves middle grades", pct_serve_high = "Serves high-school grades"))
+
+state_bars(types, "pct", types$label, suffix = "%", digits = 1) %>%
+  style_plot(xtitle = "% of schools") %>%
+  sized(440) %>%
+  layout(xaxis = list(range = c(0, 72)))
+```
+
+## Exclusionary discipline
+
+```{r}
+#| label: fig-discipline
+#| fig-cap: "Students disciplined per 100 enrolled students."
+disc_labels <- c(
+  iss_students = "In-school suspension", oos_students = "Out-of-school suspension",
+  oos_multiple = "More than one out-of-school suspension", expulsions = "Expulsion",
+  referrals = "Referred to law enforcement", arrests = "School-related arrest")
+disc <- t2_totals_rates %>%
+  filter(measure %in% names(disc_labels)) %>%
+  select(measure, CO = CO_per100, MA = MA_per100) %>%
+  pivot_longer(-measure, names_to = "state", values_to = "rate") %>%
+  mutate(measure = factor(measure, levels = names(disc_labels)), label = disc_labels[as.character(measure)]) %>%
+  arrange(measure)
+
+state_bars(disc, "rate", disc$label, digits = 2) %>%
+  style_plot(xtitle = "per 100 students") %>%
+  sized(380) %>%
+  layout(xaxis = list(range = c(0, 6)))
+```
+
+```{r}
+#| label: fig-distribution
+#| fig-cap: "School-level out-of-school suspension rate, by grade level (schools with ≥ 20 students). Boxes show the middle 50% of schools; whiskers extend to 1.5 × IQR."
+dist <- ms %>%
+  filter(!is.na(oos_rate)) %>%
+  mutate(level = case_when(serves_high ~ "High school grades",
+                           serves_middle ~ "Middle grades (no HS)",
+                           serves_elem ~ "Elementary only",
+                           TRUE ~ "Other / ungraded"),
+         level = factor(level, levels = c("Elementary only", "Middle grades (no HS)", "High school grades", "Other / ungraded"))) %>%
+  filter(level != "Other / ungraded")
+
+p <- plot_ly()
+for (st in c("CO", "MA")) {
+  d <- filter(dist, state == st)
+  p <- add_boxplot(p, data = d, x = ~level, y = ~oos_rate, name = state_lab[[st]],
+                   marker = list(color = col_state[[st]], size = 4, opacity = 0.35),
+                   line = list(color = col_state[[st]], width = 1.5),
+                   fillcolor = paste0(col_state[[st]], "33"), boxpoints = "outliers",
+                   text = ~SCH_NAME,
+                   hovertemplate = "<b>%{text}</b><br>%{y:.1f} per 100<extra></extra>")
+}
+p %>% style_plot(ytitle = "out-of-school suspensions per 100 students") %>%
+  sized(440) %>%
+  layout(boxmode = "group", yaxis = list(range = c(0, 45)))
+```
+
+Discipline increases with grade level in both states. Colorado's typical middle- and high-school suspension rate sits well above Massachusetts', and its spread across schools is wider.
+
+### Disparities by race
+
+```{r}
+#| label: fig-race
+#| fig-cap: "Students receiving an out-of-school suspension per 100 enrolled students of each group."
+race_order <- t5_race %>% filter(state == "CO") %>% arrange(oos_per100) %>% pull(race)
+race <- t5_race %>%
+  filter(!race %in% c("Native HI/Pac. Isl.")) %>%   # very small enrollment in both states
+  mutate(label = factor(race, levels = rev(race_order))) %>% arrange(label)
+
+state_bars(race, "oos_per100", as.character(race$label), digits = 1) %>%
+  style_plot(xtitle = "out-of-school suspensions per 100 students") %>%
+  sized(420) %>%
+  layout(xaxis = list(range = c(0, 11)))
+```
+
+```{r}
+#| label: fig-riskratio
+#| fig-cap: "Risk ratio: a group's out-of-school suspension rate divided by White students' rate in the same state. 1 = parity."
+rr <- race %>% filter(race != "White")
+p <- plot_ly()
+p <- add_segments(p, data = pivot_wider(select(rr, race, state, oos_risk_ratio_vs_white), names_from = state, values_from = oos_risk_ratio_vs_white),
+                  x = ~CO, xend = ~MA, y = ~race, yend = ~race, showlegend = FALSE,
+                  line = list(color = "#cccccc", width = 3), hoverinfo = "skip")
+for (st in c("CO", "MA")) {
+  d <- filter(rr, state == st)
+  p <- add_markers(p, data = d, x = ~oos_risk_ratio_vs_white, y = ~race, name = state_lab[[st]],
+                   marker = list(color = col_state[[st]], size = 13, line = list(color = "white", width = 2)),
+                   hovertemplate = paste0("<b>", state_lab[[st]], "</b><br>%{y}: %{x:.2f}× White rate<extra></extra>"))
+}
+p %>% style_plot(xtitle = "× White students' suspension rate") %>%
+  sized(340) %>%
+  layout(shapes = list(list(type = "line", x0 = 1, x1 = 1, y0 = -0.5, y1 = 4.5,
+                                          line = list(color = ink2, dash = "dot", width = 1))),
+         xaxis = list(range = c(0, 3.6)))
+```
+
+Massachusetts suspends every group less often than Colorado does, but its **relative** disparities are larger. A Black student in Massachusetts is 3.4 times as likely as a White student to be suspended out of school, compared with 2.6 times in Colorado.
+
+## Restraint, seclusion & safety
+
+```{r}
+#| label: fig-safety
+#| fig-cap: "Share of schools reporting at least one student or incident, 2023–24."
+safety_labels <- c(
+  phys_restraint = "Physical restraint", seclusion = "Seclusion", mech_restraint = "Mechanical restraint",
+  hb_allegations = "Harassment / bullying allegation", physical_attacks = "Physical attack or fight",
+  threats = "Threat of physical attack", robbery = "Robbery", sexual_offenses = "Rape or sexual assault",
+  firearm_possession = "Firearm / explosive possession")
+safety <- t2_totals_rates %>%
+  filter(measure %in% names(safety_labels)) %>%
+  select(measure, CO = CO_pct_schools_any, MA = MA_pct_schools_any) %>%
+  pivot_longer(-measure, names_to = "state", values_to = "pct") %>%
+  mutate(measure = factor(measure, levels = names(safety_labels)), label = safety_labels[as.character(measure)]) %>%
+  arrange(measure)
+
+state_bars(safety, "pct", safety$label, suffix = "%", digits = 1) %>%
+  style_plot(xtitle = "% of schools with at least one") %>%
+  sized(500) %>%
+  layout(xaxis = list(range = c(0, 58)))
+```
+
+Over a third of Massachusetts schools physically restrained at least one student, about twice Colorado's share. Seclusion runs the other way: 9.8% of Colorado schools reported secluding a student, compared with 1.5% in Massachusetts. Massachusetts schools also report harassment and bullying allegations more often. This may reflect differences in reporting as much as in behavior.
+
+## Staffing & support
+
+```{r}
+#| label: fig-staffing
+#| fig-cap: "Students per full-time-equivalent staff member (lower = more staff per student)."
+staff <- t4_staffing %>%
+  select(state, Teacher = students_per_teacher, Counselor = students_per_counselor,
+         `Social worker` = students_per_social_wk, Psychologist = students_per_psych,
+         Nurse = students_per_nurse) %>%
+  pivot_longer(-state, names_to = "label", values_to = "ratio")
+
+state_bars(staff, "ratio", staff$label, digits = 0) %>%
+  style_plot(xtitle = "students per staff FTE") %>%
+  sized(360) %>%
+  layout(xaxis = list(range = c(0, 1850)))
+```
+
+```{r}
+#| label: fig-security
+#| fig-cap: "Security presence and teacher workforce."
+sec <- t4_staffing %>%
+  select(state, `Schools with a sworn police officer` = pct_schools_with_police,
+         `Schools with a security guard` = pct_schools_with_guard,
+         `Schools with police but no counselor` = pct_schools_police_no_counselor,
+         `Teachers in first year` = pct_teachers_first_year,
+         `Teachers absent > 10 days` = pct_teachers_absent_10plus) %>%
+  pivot_longer(-state, names_to = "label", values_to = "pct")
+
+state_bars(sec, "pct", sec$label, suffix = "%", digits = 1) %>%
+  style_plot(xtitle = "%") %>%
+  sized(400) %>%
+  layout(xaxis = list(range = c(0, 50)))
+```
+
+Massachusetts has about 186 students per counselor and 359 per nurse. Colorado has 325 per counselor and nearly 1,600 per nurse. A slightly larger share of Massachusetts schools have a sworn officer, but Colorado relies much more on security guards.
+
+## Tables
+
+::: {.panel-tabset}
+
+### Totals & rates
+
+```{r}
+#| label: tbl-rates
+nice <- c(iss_students = "Students: in-school suspension", oos_students = "Students: out-of-school suspension",
+  oos_multiple = "Students: > 1 OOS", oos_instances = "OOS instances", days_missed_oos = "Days missed to OOS",
+  expulsions = "Students expelled", expulsions_zt = "Expelled (zero-tolerance)", referrals = "Referred to law enforcement",
+  arrests = "School-related arrests", phys_restraint = "Physically restrained", mech_restraint = "Mechanically restrained",
+  seclusion = "Secluded", hb_allegations = "Harassment/bullying allegations", hb_victims = "Students harassed/bullied",
+  hb_disciplined = "Students disciplined for harassment", physical_attacks = "Physical attacks (incidents)",
+  threats = "Threats (incidents)", robbery = "Robbery (incidents)", sexual_offenses = "Rape/sexual assault (incidents)",
+  firearm_possession = "Firearm possession (incidents)")
+t2_totals_rates %>%
+  mutate(measure = nice[as.character(measure)]) %>%
+  reactable(
+    columns = list(
+      measure = colDef("Measure", minWidth = 240),
+      CO_total = colDef("CO total", format = colFormat(separators = TRUE)),
+      CO_per100 = colDef("CO per 100"),
+      CO_pct_schools_any = colDef("CO % schools", format = colFormat(suffix = "%")),
+      MA_total = colDef("MA total", format = colFormat(separators = TRUE)),
+      MA_per100 = colDef("MA per 100"),
+      MA_pct_schools_any = colDef("MA % schools", format = colFormat(suffix = "%"))),
+    columnGroups = list(colGroup("Colorado", c("CO_total", "CO_per100", "CO_pct_schools_any")),
+                        colGroup("Massachusetts", c("MA_total", "MA_per100", "MA_pct_schools_any"))),
+    striped = TRUE, highlight = TRUE, compact = TRUE, defaultPageSize = 25)
+```
+
+### School-level distributions
+
+```{r}
+#| label: tbl-dist
+t3_distributions %>%
+  mutate(measure = coalesce(nice[as.character(measure)], as.character(measure))) %>%
+  reactable(groupBy = "measure", striped = TRUE, highlight = TRUE, compact = TRUE,
+            defaultExpanded = TRUE, defaultPageSize = 40,
+            columns = list(measure = colDef("Measure", minWidth = 200), state = colDef("State"),
+                           n_reporting = colDef("Schools reporting")))
+```
+
+### By race
+
+```{r}
+#| label: tbl-race
+t5_race %>%
+  reactable(striped = TRUE, highlight = TRUE, compact = TRUE, defaultPageSize = 20,
+            columns = list(enrollment = colDef(format = colFormat(separators = TRUE)),
+                           pct_of_enrollment = colDef("% of enrollment", format = colFormat(suffix = "%")),
+                           oos_risk_ratio_vs_white = colDef("OOS risk ratio vs. White")))
+```
+
+### Staffing
+
+```{r}
+#| label: tbl-staff
+reactable(t4_staffing, striped = TRUE, compact = TRUE,
+          defaultColDef = colDef(minWidth = 120, headerStyle = list(whiteSpace = "normal")))
+```
+
+:::
+
+## Notes on method
+
+- **Unit:** public schools (including charters and justice-facility programs) in the CRDC 2023–24 school file: `r fmt0(pick(t1_characteristics, "CO", "schools"))` in Colorado and `r fmt0(pick(t1_characteristics, "MA", "schools"))` in Massachusetts.
+- **Totals** combine students without disabilities (which include Section 504-only students) and students with IDEA disabilities, following CRDC convention.
+- **Reserve codes:** −3 skip-logic failure, −5 action plan, −9 not applicable, −10 not collected (most nonbinary columns), −11 suppressed. All are treated as missing.
+- **Skip logic:** when a school reports zero instances (or answers "No" to the restraint/seclusion question), its student counts are blank in CRDC. These are recoded to 0.
+- **Arrests** are small counts (`r fmt0(t2_totals_rates$CO_total[t2_totals_rates$measure=="arrests"])` in CO, `r fmt0(t2_totals_rates$MA_total[t2_totals_rates$measure=="arrests"])` in MA), so race-specific arrest rates are unstable.
+- Source code: `CO_MASS_DESCRIPTIVES.R` (all statistics) and `CO_MA_CRDC_report.qmd` (this page).

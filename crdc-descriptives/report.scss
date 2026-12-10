@@ -1,0 +1,41 @@
+/*-- scss:defaults --*/
+$font-family-sans-serif: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+$body-color: #191919;
+$primary: #257de0;
+$link-color: #1b64be;
+$headings-font-weight: 650;
+
+/*-- scss:rules --*/
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;650;750&display=swap');
+
+.quarto-title .title { font-weight: 750; letter-spacing: -0.02em; }
+.quarto-title .subtitle { color: #666; font-weight: 400; }
+h2 { margin-top: 2.6rem; padding-top: .6rem; border-top: 1px solid #ececec; }
+.figure-caption, figcaption { color: #666; font-size: .9rem; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 1rem 0 1.6rem; }
+.tile { background: #fafafa; border: 1px solid #ececec; border-radius: 10px; padding: 14px 16px; }
+.tile-label { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; color: #666; margin-bottom: 6px; }
+.tile-row { display: flex; flex-direction: column; gap: 2px; }
+.tile-val { font-size: 1.45rem; font-weight: 650; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 8px; }
+.tile-st { font-size: .8rem; font-weight: 500; color: #666; }
+.tile-note { font-size: .78rem; color: #888; margin-top: 4px; }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.dot.co { background: #257de0; } .dot.ma { background: #f47230; }
+
+.leaflet-container { border-radius: 10px; border: 1px solid #e6e6e6; font-family: inherit; }
+.leaflet .legend { line-height: 18px; font-size: 12px; }
+.leaflet .legend i { border-radius: 50%; }
+.leaflet-control-layers-base label { font-size: 13px; margin-bottom: 2px; }
+.easy-button-button { font-size: 12px; width: 34px !important; }
+.pop { font-family: inherit; min-width: 240px; }
+.pop-name { font-weight: 650; font-size: 14px; }
+.pop-sub { color: #666; font-size: 12px; margin-bottom: 6px; }
+.pop table { width: 100%; font-size: 12px; border-collapse: collapse; }
+.pop td { padding: 2px 0; border-bottom: 1px solid #f0f0f0; }
+.pop td:last-child { text-align: right; font-variant-numeric: tabular-nums; font-weight: 500; }
+.metric-ctl, .lg { background: rgba(255,255,255,.95); padding: 10px 12px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.15); font-size: 12.5px; }
+.metric-ctl label { display: block; margin: 3px 0; cursor: pointer; font-weight: 400; }
+.metric-ctl input { margin-right: 6px; accent-color: #257de0; }
+.lg-title { font-weight: 650; margin-bottom: 6px; font-size: 12.5px; }
+.lg div i { width: 12px; height: 12px; border-radius: 50%; display: inline-block; margin-right: 6px; vertical-align: -1px; }
